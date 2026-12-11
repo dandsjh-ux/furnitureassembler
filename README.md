@@ -31,10 +31,22 @@ You earn stars for each level (3 stars = 0 or 1 mistakes), and finishing a level
 
 Every instruction is spoken and shown on screen. All the lines are in [`js/narration.js`](js/narration.js).
 
-- **Recorded voice (HeyGen):** put clips in `audio/` named `<line id>.mp3` (for example `audio/l1_legs.mp3`) and list the ids in `audio/manifest.json`. The game plays these clips when they exist.
-- **Fallback:** any line without a clip is read by the device's built-in voice (Web Speech API, Australian English if it's installed), so the game always talks.
+- **Recorded voice:** the clips in `audio/` were recorded with **HeyGen Voice Turbo (free) through OpenRouter** (`heygen/heygen-voice-1-turbo:free`, voice "felicity"). The game plays a clip for every line listed in `audio/manifest.json`.
+- **Fallback:** any line without a clip is read by the device's built-in voice (Web Speech API), so the game always talks.
 
-No API keys are used or stored in the page, so it is safe to host publicly.
+The clips are recorded once, ahead of time, so **no API key is in the page or the repo** and the game works offline-friendly on any device.
+
+### Changing the words or the voice
+
+1. Edit the line in `js/narration.js`.
+2. Re-record on your own computer (needs Python and ffmpeg):
+
+```
+$env:OPENROUTER_API_KEY = "sk-or-..."      # PowerShell; never commit this
+python tools/record_narration.py --only l1_legs --force
+```
+
+Use `--voice nadine` (or another HeyGen voice) with `--force` to re-record everything in a different voice, and `--sample` to hear a test clip first.
 
 ## Teacher tips
 
