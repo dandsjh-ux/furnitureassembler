@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#fdf6ec">
+  <title>Furniture Builders</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🪑</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <!-- Splash: the first tap also unlocks sound on tablets -->
+  <section id="splash" class="screen">
+    <div class="panel">
+      <div class="logo">🔨🪑</div>
+      <h1>Furniture Builders</h1>
+      <p>Listen, look and tap to build furniture!</p>
+      <button id="playBtn" class="big">▶ Play</button>
+    </div>
+  </section>
+
+  <!-- Level select -->
+  <section id="menu" class="screen hidden">
+    <div class="panel wide">
+      <h1>Pick something to build</h1>
+      <div id="levelGrid" class="grid"></div>
+      <div class="row">
+        <button id="muteBtn" class="small">🔊 Sound on</button>
+        <button id="resetBtn" class="small ghost">Start over</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- In-game heads-up display -->
+  <section id="hud" class="hidden">
+    <div class="topbar">
+      <button id="homeBtn" class="icon" aria-label="Menu">🏠</button>
+      <div class="card">
+        <div id="levelName" class="levelName"></div>
+        <div id="stepText" class="stepText"></div>
+        <div id="dots" class="dots"></div>
+      </div>
+      <button id="sayBtn" class="icon" aria-label="Hear again">🔊</button>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <div class="help">Drag to turn · Pinch to zoom</div>
+  </section>
+
+  <!-- Level complete -->
+  <section id="win" class="screen hidden">
+    <div class="panel">
+      <div id="winIcon" class="logo"></div>
+      <h1 id="winTitle">You did it!</h1>
+      <div id="winStars" class="stars"></div>
+      <p id="winText"></p>
+      <div class="row">
+        <button id="againBtn" class="small">↻ Again</button>
+        <button id="menuBtn" class="small">🏠 Menu</button>
+        <button id="nextBtn" class="big">Next ▶</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="js/game.js"></script>
+</body>
+</html>
