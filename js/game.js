@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { LEVELS } from './levels.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { LEVELS, SECTIONS } from './levels.js';
 import { LINES } from './narration.js';
 
 const $ = (id) => document.getElementById(id);
@@ -92,6 +93,7 @@ function sfx(kind) {
     if (kind === 'place') { tone(220, 0, 0.15, 'triangle', 0.25, 140); tone(660, 0.08, 0.15, 'sine', 0.1); }
     if (kind === 'wrong') tone(260, 0, 0.25, 'square', 0.06, 180);
     if (kind === 'screw') for (let i = 0; i < 4; i++) tone(900 + i * 60, i * 0.08, 0.06, 'square', 0.04);
+    if (kind === 'hammer') for (let i = 0; i < 3; i++) tone(180, i * 0.18, 0.08, 'triangle', 0.3, 90);
     if (kind === 'step') { tone(660, 0, 0.12); tone(880, 0.1, 0.18); }
     if (kind === 'win') [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.14, 0.3, 'triangle', 0.2));
   } catch (e) { /* sound is optional */ }
@@ -140,8 +142,50 @@ function geometryFor(def) {
   const s = def.size;
   if (def.shape === 'cyl') return new THREE.CylinderGeometry(s[0], s[0], s[1], 28);
   if (def.shape === 'ball') return new THREE.SphereGeometry(s[0], 18, 12);
+  if (def.shape === 'star') return starGeometry(s[0], s[1]);
+  if (def.shape === 'ladder') return ladderGeometry(s[0], s[1], s[2]);
+  if (def.shape === 'slats') return slatsGeometry(s[0], s[1], s[2], s[3]);
+  if (def.shape === 'drawer') return drawerGeometry(s[0], s[1], s[2]);
   return new THREE.BoxGeometry(s[0], s[1], s[2]);
 }
+
+// Composite parts are several simple shapes merged into one geometry.
+const boxAt = (w, h, d, x = 0, y = 0, z = 0) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+function starGeometry(r, arms) {
+  // hub plus arms at the same angles as levels.js ring(arms, ...) uses
+  const list = [new THREE.CylinderGeometry(0.06, 0.07, 0.09, 20)];
+  for (let i = 0; i < arms; i++) {
+    const a = (90 + (360 / arms) * i) * Math.PI / 180, len = r - 0.03;
+    list.push(boxAt(len, 0.04, 0.055, 0.03 + len / 2, -0.015, 0).rotateY(a));
+  }
+  return mergeGeometries(list);
+}
+function ladderGeometry(w, h, rungs) {
+  const list = [boxAt(0.04, h, 0.04, -w / 2 + 0.02), boxAt(0.04, h, 0.04, w / 2 - 0.02)];
+  for (let i = 1; i <= rungs; i++) {
+    list.push(new THREE.CylinderGeometry(0.015, 0.015, w - 0.06, 10).rotateZ(Math.PI / 2)
+      .translate(0, -h / 2 + (h * i) / (rungs + 1), 0));
+  }
+  return mergeGeometries(list);
+}
+function slatsGeometry(w, h, d, n) {
+  const sd = 0.09, list = [boxAt(0.03, h, d, -w / 2 + 0.015), boxAt(0.03, h, d, w / 2 - 0.015)];
+  for (let i = 0; i < n; i++) list.push(boxAt(w - 0.06, h, sd, 0, 0, -d / 2 + sd / 2 + (i * (d - sd)) / (n - 1)));
+  return mergeGeometries(list);
+}
+function drawerGeometry(w, h, d) {
+  const t = 0.012, hs = h * 0.8, ys = -h / 2 + hs / 2;
+  return mergeGeometries([
+    boxAt(w + 0.02, h, 0.02, 0, 0, d / 2 - 0.01),                 // front
+    boxAt(w - 0.04, t, d - 0.03, 0, -h / 2 + t / 2 + 0.005, -0.005), // bottom
+    boxAt(t, hs, d - 0.03, -w / 2 + 0.02 + t / 2, ys, -0.005),     // sides
+    boxAt(t, hs, d - 0.03, w / 2 - 0.02 - t / 2, ys, -0.005),
+    boxAt(w - 0.04, hs, t, 0, ys, -d / 2 + t / 2),                 // back
+  ]);
+}
+const quatOf = (def) => def.rot
+  ? new THREE.Quaternion().setFromEuler(new THREE.Euler(def.rot[0], def.rot[1], def.rot[2]))
+  : new THREE.Quaternion();
 
 let tappables = [];
 function addHitbox(obj, geo, kind, ref, min = 0.3) {
@@ -173,18 +217,34 @@ const ease = (k) => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
 const save = JSON.parse(localStorage.getItem('fa_progress') || '{"stars":[]}');
 const unlockAll = new URLSearchParams(location.search).has('all');
 const S = {
-  levelIdx: 0, stepIdx: 0, parts: {}, ghosts: [], holes: [], tool: null, toolActive: false,
+  levelIdx: 0, stepIdx: 0, parts: {}, ghosts: [], holes: [], tools: [], tool: null,
   selected: null, mistakes: 0, stepWrong: 0, busy: false, assembly: null, won: false,
   firstPicks: 0, praise: 0, spin: false,
 };
+const TOOL_NAMES = { screwdriver: 'screwdriver', allen: 'Allen key', hammer: 'hammer' };
+const isSecondary = (i = S.levelIdx) => LEVELS[i].section === 'secondary';
+const sectionOf = (i) => SECTIONS.find(s => s.key === LEVELS[i].section);
+const levelNumber = (i) => LEVELS.slice(0, i + 1).filter(L => L.section === LEVELS[i].section).length;
+function nextInSection(i) {
+  for (let j = i + 1; j < LEVELS.length; j++) if (LEVELS[j].section === LEVELS[i].section) return j;
+  return -1;
+}
+function prevInSection(i) {
+  for (let j = i - 1; j >= 0; j--) if (LEVELS[j].section === LEVELS[i].section) return j;
+  return -1;
+}
+const article = (w) => (/^[aeiou]/i.test(w) ? 'an ' : 'a ') + w;
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 function clearLevel() {
   Narrator.stop();
   world.clear();
   tappables = []; tweens = [];
-  Object.assign(S, { parts: {}, ghosts: [], holes: [], tool: null, toolActive: false, selected: null,
+  Object.assign(S, { parts: {}, ghosts: [], holes: [], tools: [], tool: null, selected: null,
     mistakes: 0, stepWrong: 0, busy: false, won: false, firstPicks: 0, spin: false });
   confetti.forEach(c => scene.remove(c.mesh)); confetti = [];
+  $('quiz').classList.add('hidden');
+  hideToast();
 }
 
 function startLevel(i) {
@@ -201,6 +261,11 @@ function startLevel(i) {
     furnR = Math.max(furnR, Math.hypot(p.at[0], p.at[2]) + Math.min(g.boundingSphere.radius, 0.3));
   }
   rug.scale.setScalar(furnR + 0.25);
+  // half the width of the finished furniture (for the tool rack)
+  S.halfWidth = Math.max(...L.parts.map(p => {
+    const g = geometryFor(p); g.computeBoundingBox();
+    return Math.abs(p.at[0]) + Math.max(-g.boundingBox.min.x, g.boundingBox.max.x);
+  }));
 
   for (const def of L.parts) {
     const geo = geometryFor(def);
@@ -213,10 +278,11 @@ function startLevel(i) {
   const outerR = layoutParts(L, furnR);
   fitCamera(outerR, L);
 
-  $('levelName').textContent = `Level ${i + 1}: ${L.title}`;
+  $('levelName').textContent = `${sectionOf(i).label} ${levelNumber(i)}: ${L.title}`;
+  document.body.classList.toggle('secondary', isSecondary(i));
   showScreen('hud');
   setupStep();
-  Narrator.say([L.intro, L.steps[0].say]);
+  Narrator.say([...[].concat(L.intro), L.steps[0].say]);
 }
 
 // Lay the loose parts flat on the floor in arcs in front of the furniture.
@@ -269,21 +335,30 @@ function fitCamera(outerR, L) {
   if (aspect < 1.2) dist *= Math.min(2.8, 1.25 / aspect);
   const tall = Math.max(...L.parts.map(p => p.at[1]));
   controls.target.set(0, Math.min(0.75, tall * 0.5), outerR * 0.3);
-  const polar = 0.95;
-  camera.position.set(0, controls.target.y + dist * Math.cos(polar), controls.target.z + dist * Math.sin(polar));
+  const polar = 0.95, yaw = L.yaw || 0;   // yaw: optional three-quarter view for some builds
+  camera.position.set(dist * Math.sin(polar) * Math.sin(yaw), controls.target.y + dist * Math.cos(polar),
+    controls.target.z + dist * Math.sin(polar) * Math.cos(yaw));
   controls.update();
   S.baseDist = dist;
+  S.baseTarget = controls.target.clone();
 }
 
 // Smoothly move the camera closer (f < 1) or back to normal (f = 1).
-function zoomCam(f) {
+function zoomCam(f) { focusCam(controls.target.clone(), f); }
+// Move the point the camera looks at (keeping the viewing direction) and zoom.
+function focusCam(target, f) {
   const dir = camera.position.clone().sub(controls.target).normalize();
-  const from = camera.position.clone();
-  const to = controls.target.clone().addScaledVector(dir, S.baseDist * f);
-  tween(0.8, k => camera.position.lerpVectors(from, to, ease(k)));
+  const fromP = camera.position.clone(), fromT = controls.target.clone();
+  const toT = target.clone(), toP = toT.clone().addScaledVector(dir, S.baseDist * f);
+  tween(0.8, k => {
+    const e = ease(k);
+    controls.target.lerpVectors(fromT, toT, e);
+    camera.position.lerpVectors(fromP, toP, e);
+  });
 }
 
 function currentStep() { return LEVELS[S.levelIdx].steps[S.stepIdx]; }
+const isFix = (step) => step.type === 'fix' || step.type === 'screw';
 
 function setupStep() {
   const L = LEVELS[S.levelIdx];
@@ -300,14 +375,15 @@ function setupStep() {
       const g = new THREE.Mesh(geo, GHOST_MAT);
       if (def.shape !== 'ball') g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), GHOST_EDGE));
       g.position.fromArray(def.at);
+      g.quaternion.copy(quatOf(def));
       g.renderOrder = 2;
       const hb = addHitbox(g, geo, 'ghost', null, 0.24);
-      const ghost = { mesh: g, hb, at: def.at, group: step.parts };
+      const ghost = { mesh: g, hb, at: def.at, def };
       hb.userData.ref = ghost;
       world.add(g);
       S.ghosts.push(ghost);
     }
-  } else if (step.type === 'screw') {
+  } else if (isFix(step)) {
     for (const at of step.at) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.014, 8, 20), GOLD);
       ring.rotation.x = -Math.PI / 2;
@@ -318,31 +394,98 @@ function setupStep() {
       world.add(ring);
       S.holes.push(hole);
     }
-    makeTool();
-    zoomCam(0.6);
+    if (L.toolChoice) {
+      // look at the fixing points and hang all three tools in a rack beside them
+      const c = new THREE.Vector3();
+      step.at.forEach(a => c.add(new THREE.Vector3().fromArray(a)));
+      c.divideScalar(step.at.length);
+      const target = new THREE.Vector3(c.x * 0.5, Math.max(0.35, c.y), S.baseTarget.z * 0.5);
+      makeTools(step, target);
+      // close enough to see the circles clearly, far enough to keep them and the tool rack on screen
+      const spread = Math.max(...step.at.map(a => target.distanceTo(new THREE.Vector3().fromArray(a))));
+      const halfH = Math.max(spread, 1.1) + 0.3, halfW = S.halfWidth + 0.95;
+      const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const dist = 1.15 * Math.max(halfH / t, halfW / (t * camera.aspect));
+      focusCam(target, THREE.MathUtils.clamp(dist / S.baseDist, 0.3, 0.9));
+    } else {
+      makeTools(step);
+      zoomCam(0.6);
+    }
   }
 }
 
-function makeTool() {
+function buildTool(kind) {
   const g = new THREE.Group();
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 0.22, 16),
-    new THREE.MeshLambertMaterial({ color: 0xff7043 }));
-  handle.position.y = 0.26;
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.24, 8), STEEL);
-  shaft.position.y = 0.04;
-  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.05, 8), STEEL);
-  tip.rotation.x = Math.PI; tip.position.y = -0.1;
-  g.add(handle, shaft, tip);
+  let hit;
+  if (kind === 'screwdriver') {
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 0.22, 16),
+      new THREE.MeshLambertMaterial({ color: 0xff7043 }));
+    handle.position.y = 0.26;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.24, 8), STEEL);
+    shaft.position.y = 0.04;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.05, 8), STEEL);
+    tip.rotation.x = Math.PI; tip.position.y = -0.1;
+    g.add(handle, shaft, tip);
+    hit = { size: [0.2, 0.5, 0.2], at: [0, 0.12, 0] };
+  } else if (kind === 'allen') {
+    // L-shaped hexagonal key; the long arm points down to the bolt
+    const mat = new THREE.MeshLambertMaterial({ color: 0x37474f });
+    const long = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.3, 6), mat);
+    long.position.y = 0.025;
+    const short = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.13, 6), mat);
+    short.rotation.z = Math.PI / 2; short.position.set(0.057, 0.175, 0);
+    g.add(long, short);
+    hit = { size: [0.24, 0.5, 0.2], at: [0.04, 0.05, 0] };
+  } else {
+    // hammer: head points down, handle sticks out sideways
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.15, 0.06), new THREE.MeshLambertMaterial({ color: 0x607d8b }));
+    head.position.y = -0.05;
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.32, 10),
+      new THREE.MeshLambertMaterial({ color: 0xd7a86e }));
+    handle.rotation.z = Math.PI / 2; handle.position.set(0.18, 0, 0);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.12, 10),
+      new THREE.MeshLambertMaterial({ color: 0xe53935 }));
+    grip.rotation.z = Math.PI / 2; grip.position.set(0.28, 0, 0);
+    g.add(head, handle, grip);
+    hit = { size: [0.44, 0.3, 0.16], at: [0.13, -0.02, 0] };
+  }
   g.scale.setScalar(1.4);
-  const hb = addHitbox(g, new THREE.BoxGeometry(0.2, 0.5, 0.2), 'tool', null, 0.45);
-  hb.position.y = 0.12;
-  const rugR = rug.scale.x;
-  g.userData.idle = new THREE.Vector3(rugR * 0.75, 0.75, rugR * 0.75);
-  g.position.copy(g.userData.idle);
-  g.userData.bob = true;
-  world.add(g);
-  S.tool = g;
-  S.toolActive = false;
+  const hb = addHitbox(g, new THREE.BoxGeometry(...hit.size), 'tool', kind, 0.45);
+  hb.position.fromArray(hit.at);
+  return { kind, g, hb };
+}
+
+function makeTools(step, centre) {
+  const L = LEVELS[S.levelIdx];
+  const kinds = L.toolChoice ? shuffle(['screwdriver', 'allen', 'hammer']) : ['screwdriver'];
+  let spots;
+  if (!L.toolChoice) {
+    const rugR = rug.scale.x;
+    spots = [new THREE.Vector3(rugR * 0.75, 0.75, rugR * 0.75)];
+  } else {
+    // a column of tools to the right of the furniture as the camera sees it, so they never hide the circles
+    const dir = camera.position.clone().sub(controls.target).normalize();
+    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), dir).normalize();
+    const up = new THREE.Vector3().crossVectors(dir, right).normalize();
+    const base = centre.clone().addScaledVector(right, S.halfWidth + 0.5).addScaledVector(dir, 0.3);
+    // centred a little low, because the instruction card covers the top of the screen
+    spots = kinds.map((_, i) => base.clone().addScaledVector(up, 0.35 - i * 0.6));
+  }
+  S.tools = kinds.map((kind, i) => {
+    const t = buildTool(kind);
+    t.g.userData.idle = spots[i];
+    t.g.userData.bob = true;
+    t.g.userData.phase = i * 1.3;
+    t.g.position.copy(spots[i]);
+    world.add(t.g);
+    return t;
+  });
+  S.tool = null;
+}
+
+function removeTools() {
+  for (const t of S.tools) { world.remove(t.g); removeTappable(t.hb); }
+  S.tools = []; S.tool = null;
 }
 
 /* ------------- */
@@ -371,33 +514,61 @@ function onTap(x, y) {
   if (S.busy || S.won || $('hud').classList.contains('hidden')) return;
   const ndc = new THREE.Vector2((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
   ray.setFromCamera(ndc, camera);
-  const hit = ray.intersectObjects(tappables, false)[0];
-  if (!hit) return;
-  const { kind, ref } = hit.object.userData;
+  const hits = ray.intersectObjects(tappables, false);
+  if (!hits.length) return;
   const step = currentStep();
+  const kindOf = (h) => h.object.userData.kind;
+  let hit = hits[0];
 
   if (step.type === 'place') {
+    if (!S.selected) {
+      // nothing picked yet: a piece on the floor wins over a glowing spot in front of it
+      hit = hits.find(h => kindOf(h) === 'part') || hit;
+    } else if (kindOf(hit) === 'ghost') {
+      // overlapping spots: prefer one that fits the piece in hand
+      hit = hits.find(h => kindOf(h) === 'ghost' && h.object.userData.ref.def.name === S.selected.def.name) || hit;
+    }
+    const { kind, ref } = hit.object.userData;
     if (kind === 'part') return tapPart(S.parts[ref], step);
     if (kind === 'ghost') return tapGhost(ref);
   } else {
-    if (kind === 'tool') return tapTool();
+    // once a tool is in hand it hovers over a circle: taps there must reach the circle, not the tool
+    hit = (S.tool && hits.find(h => kindOf(h) === 'hole' && !h.object.userData.ref.done)) ||
+      hits.find(h => kindOf(h) === 'tool' || kindOf(h) === 'hole') || hit;
+    const { kind, ref } = hit.object.userData;
+    if (kind === 'tool') return tapTool(ref);
     if (kind === 'hole') return tapHole(ref);
     if (kind === 'part') {
+      if (isSecondary()) { toast('Use a tool on the gold circles.'); return Narrator.say([S.tool ? step.say : 's_choosetool']); }
       toast('Use the screwdriver on the gold circles.');
-      return Narrator.say([S.toolActive ? step.say : 'tool']);
+      return Narrator.say([S.tool ? step.say : 'tool']);
     }
   }
 }
 
+// After a few wrong tries the step's own hint is read out and shown.
+function showHint(id, prefix = '') {
+  toast(`${prefix}Hint: ${LINES[id]}`);
+  Narrator.say([id]);
+}
+
 function tapPart(part, step) {
-  if (!step.parts.includes(part.def.id)) {
+  const fits = S.ghosts.some(g => g.def.name === part.def.name);
+  if (!fits) {
     S.mistakes++; S.stepWrong++;
     part.shake = 0.5;
     sfx('wrong');
-    const want = S.parts[step.parts.find(id => !S.parts[id].placed)].def.name;
+    if (isSecondary()) {
+      // secondary: the right part is not named; escalate from "read again" to a hint to a wiggle
+      if (S.stepWrong >= 3) wiggleWanted();
+      if (S.stepWrong >= 2 && step.hint) return showHint(step.hint, `That's the ${part.def.name}. `);
+      toast(`That's the ${part.def.name}. Read the instruction again.`);
+      return Narrator.say(['s_readagain']);
+    }
+    const want = S.ghosts[0].def.name;
     toast(`That's the ${part.def.name}. Find the ${want}!`);
     if (S.stepWrong >= 2) {
-      step.parts.forEach(id => { if (!S.parts[id].placed) S.parts[id].wiggle = 4; });
+      wiggleWanted();
       Narrator.say(['tryagain', 'hint']);
     } else Narrator.say(['tryagain']);
     return;
@@ -413,6 +584,11 @@ function tapPart(part, step) {
   if (S.levelIdx === 0 && S.firstPicks < 2) { S.firstPicks++; Narrator.say(['spot']); }
 }
 
+function wiggleWanted() {
+  const names = new Set(S.ghosts.map(g => g.def.name));
+  Object.values(S.parts).forEach(p => { if (!p.placed && names.has(p.def.name)) p.wiggle = 4; });
+}
+
 function deselect() {
   const p = S.selected;
   if (!p) return;
@@ -424,7 +600,18 @@ function deselect() {
 
 function tapGhost(ghost) {
   const p = S.selected;
-  if (!p) { toast('Pick a piece first!'); return Narrator.say(['pick']); }
+  if (!p) {
+    if (isSecondary()) { toast('Pick a piece first!'); return; }
+    toast('Pick a piece first!'); return Narrator.say(['pick']);
+  }
+  if (ghost.def.name !== p.def.name) {
+    // mixed steps: this spot is for a different kind of piece
+    S.mistakes++; S.stepWrong++;
+    sfx('wrong');
+    if (S.stepWrong >= 2 && currentStep().hint) return showHint(currentStep().hint, `The ${p.def.name} doesn't fit there. `);
+    toast(`The ${p.def.name} doesn't fit there. Compare the shapes.`);
+    return Narrator.say(['s_wrongspot']);
+  }
   S.selected = null;
   S.busy = true;
   p.mesh.material.emissive.setHex(0x000000);
@@ -434,7 +621,7 @@ function tapGhost(ghost) {
   world.remove(ghost.mesh);
   S.ghosts = S.ghosts.filter(g => g !== ghost);
   const fromP = p.mesh.position.clone(), fromQ = p.mesh.quaternion.clone();
-  const toP = new THREE.Vector3().fromArray(ghost.at), toQ = new THREE.Quaternion();
+  const toP = new THREE.Vector3().fromArray(ghost.at), toQ = quatOf(ghost.def);
   const lift = Math.max(fromP.y, toP.y) + 0.6;
   tween(0.75, (k) => {
     const e = ease(k);
@@ -442,7 +629,7 @@ function tapGhost(ghost) {
     p.mesh.position.y += (lift - (fromP.y + (toP.y - fromP.y) * e)) * Math.sin(Math.PI * e) * 0.8;
     p.mesh.quaternion.slerpQuaternions(fromQ, toQ, Math.min(1, e * 1.4));
   }, () => {
-    p.mesh.position.copy(toP); p.mesh.quaternion.identity();
+    p.mesh.position.copy(toP); p.mesh.quaternion.copy(toQ);
     S.assembly.attach(p.mesh);
     sfx('place');
     tween(0.25, k => p.mesh.scale.setScalar(1 + Math.sin(Math.PI * k) * 0.06));
@@ -451,10 +638,23 @@ function tapGhost(ghost) {
   });
 }
 
-function tapTool() {
-  if (S.toolActive) return;
-  S.toolActive = true;
-  S.tool.userData.bob = false;
+function tapTool(kind) {
+  if (S.tool) return;                       // a tool is already in use
+  const step = currentStep();
+  const t = S.tools.find(x => x.kind === kind);
+  const want = step.tool || 'screwdriver';
+  if (kind !== want) {
+    S.mistakes++; S.stepWrong++;
+    sfx('wrong');
+    t.g.userData.wiggle = 0.6;
+    if (S.stepWrong >= 3) S.tools.find(x => x.kind === want).g.userData.hop = 4;
+    if (S.stepWrong >= 2) return showHint('s_hint_' + want, `That's the ${TOOL_NAMES[kind]}. `);
+    toast(`That's the ${TOOL_NAMES[kind]}. Read the instruction again.`);
+    return Narrator.say(['s_wrongtool']);
+  }
+  S.tool = t;
+  t.g.userData.bob = false;
+  t.g.rotation.set(0, 0, 0);
   sfx('pick');
   hideToast();
   const hole = S.holes.find(h => !h.done);
@@ -463,7 +663,7 @@ function tapTool() {
 }
 
 function moveTool(at, dur, done) {
-  const t = S.tool, from = t.position.clone();
+  const t = S.tool.g, from = t.position.clone();
   const to = new THREE.Vector3(at[0], at[1] + 0.18, at[2]);
   tween(dur, k => {
     t.position.lerpVectors(from, to, ease(k));
@@ -471,38 +671,65 @@ function moveTool(at, dur, done) {
   }, done);
 }
 
+// What goes into each gold circle: a screw, a hex-headed bolt or a wooden dowel.
+function makeFastener(kind) {
+  const g = new THREE.Group();
+  if (kind === 'allen') {
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.016, 6), new THREE.MeshLambertMaterial({ color: 0x546e7a }));
+    const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.004, 6), new THREE.MeshBasicMaterial({ color: 0x212121 }));
+    socket.position.y = 0.008;
+    g.add(head, socket);
+  } else if (kind === 'hammer') {
+    const dowel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.05, 12), new THREE.MeshLambertMaterial({ color: 0xe6c08f }));
+    dowel.position.y = 0.025;
+    g.add(dowel);
+  } else {
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.014, 12), STEEL);
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.004, 0.008), new THREE.MeshBasicMaterial({ color: 0x546e7a }));
+    slot.position.y = 0.008;
+    g.add(head, slot);
+  }
+  return g;
+}
+
 function tapHole(hole) {
   if (hole.done) return;
-  if (!S.toolActive) {
+  if (!S.tool) {
+    if (isSecondary()) {
+      toast('Choose the right tool first!');
+      return Narrator.say(['s_choosetool']);
+    }
     toast('Tap the screwdriver first!');
-    S.tool.userData.wiggle = 3;
+    S.tools[0].g.userData.wiggle = 3;
     return Narrator.say(['tool']);
   }
   S.busy = true;
   hole.done = true;
   removeTappable(hole.hb);
   moveTool(hole.at, 0.35, () => {
-    const screw = new THREE.Group();
-    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.014, 12), STEEL);
-    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.004, 0.008), new THREE.MeshBasicMaterial({ color: 0x546e7a }));
-    slot.position.y = 0.008;
-    screw.add(head, slot);
-    screw.position.set(hole.at[0], hole.at[1] + 0.06, hole.at[2]);
-    S.assembly.add(screw);
+    const kind = S.tool.kind;
+    const f = makeFastener(kind);
+    const sunk = kind === 'hammer' ? -0.025 : 0.007;    // dowels end up mostly in the hole
+    f.position.set(hole.at[0], hole.at[1] + 0.06, hole.at[2]);
+    S.assembly.add(f);
     world.remove(hole.mesh);
-    sfx('screw');
-    const tool = S.tool, y0 = tool.position.y;
+    sfx(kind === 'hammer' ? 'hammer' : 'screw');
+    const tool = S.tool.g, y0 = tool.position.y;
     tween(0.55, k => {
-      screw.position.y = hole.at[1] + 0.06 * (1 - k) + 0.007;
-      screw.rotation.y = k * Math.PI * 4;
-      tool.rotation.y = k * Math.PI * 4;
-      tool.position.y = y0 - 0.06 * k;
+      f.position.y = hole.at[1] + sunk + (0.06 - sunk) * (1 - k);
+      if (kind === 'hammer') {
+        tool.position.y = y0 + 0.1 * Math.abs(Math.sin(k * Math.PI * 3)) - 0.06 * k;
+      } else {
+        f.rotation.y = k * Math.PI * 4;
+        tool.rotation.y = k * Math.PI * 4;
+        tool.position.y = y0 - 0.06 * k;
+      }
     }, () => {
       S.busy = false;
       if (S.holes.every(h => h.done)) {
-        world.remove(S.tool); removeTappable(S.tool.children.find(c => c.userData.kind === 'tool'));
-        S.tool = null; S.holes = [];
-        zoomCam(1);
+        removeTools();
+        S.holes = [];
+        if (isSecondary()) focusCam(S.baseTarget, 1); else zoomCam(1);
         nextStep();
       }
     });
@@ -516,7 +743,7 @@ function nextStep() {
   if (S.stepIdx >= L.steps.length) return finishLevel();
   setupStep();
   S.praise = (S.praise % 3) + 1;
-  Narrator.say(['good' + S.praise, currentStep().say]);
+  Narrator.say([(isSecondary() ? 's_good' : 'good') + S.praise, currentStep().say]);
 }
 
 function finishLevel() {
@@ -524,24 +751,70 @@ function finishLevel() {
   const L = LEVELS[S.levelIdx];
   $('dots').innerHTML = L.steps.map(() => '<span class="done"></span>').join('');
   $('stepText').textContent = `You built the ${L.title.toLowerCase()}!`;
-  const stars = S.mistakes <= 1 ? 3 : S.mistakes <= 4 ? 2 : 1;
-  save.stars[S.levelIdx] = Math.max(save.stars[S.levelIdx] || 0, stars);
-  localStorage.setItem('fa_progress', JSON.stringify(save));
+  hideToast();
   sfx('win');
   burstConfetti();
   S.spin = true;
   zoomCam(0.55);
-  const last = S.levelIdx === LEVELS.length - 1;
+  if (L.quiz) {
+    // secondary: a comprehension question before the stars
+    Narrator.say(['s_built', L.quiz.say]);
+    setTimeout(() => { if (S.won && S.levelIdx === LEVELS.indexOf(L)) showQuiz(L); }, 1800);
+    return;
+  }
+  const last = nextInSection(S.levelIdx) < 0;
   Narrator.say([last ? 'alldone' : 'done']);
-  setTimeout(() => {
-    $('winIcon').textContent = L.icon;
-    $('winTitle').textContent = `You built a ${L.title.toLowerCase()}!`;
-    $('winStars').innerHTML = [1, 2, 3].map(n => `<span class="${n <= stars ? '' : 'off'}">⭐</span>`).join('');
-    $('winText').textContent = last ? LINES.alldone :
-      S.mistakes === 0 ? 'Perfect! No mistakes!' : `Mistakes: ${S.mistakes}. Can you get 3 stars?`;
-    $('nextBtn').classList.toggle('hidden', last);
-    $('win').classList.remove('hidden');
-  }, 1800);
+  setTimeout(() => showWin(L), 1800);
+}
+
+function showQuiz(L) {
+  const q = L.quiz;
+  $('quizQ').textContent = LINES[q.say].replace(/^Question:\s*(.)/, (_, c) => c.toUpperCase());
+  $('quizMsg').textContent = '';
+  const box = $('quizOpts');
+  box.innerHTML = '';
+  shuffle(q.options.map((text, i) => ({ text, ok: i === q.answer }))).forEach(o => {
+    const b = document.createElement('button');
+    b.className = 'opt';
+    b.textContent = o.text;
+    b.onclick = () => {
+      if (b.disabled || $('quiz').classList.contains('hidden')) return;
+      if (o.ok) {
+        b.classList.add('right');
+        box.querySelectorAll('button').forEach(x => { x.disabled = true; });
+        $('quizMsg').textContent = LINES.s_right;
+        sfx('step');
+        const last = nextInSection(S.levelIdx) < 0;
+        Narrator.say(['s_right', last ? 's_alldone' : 's_done']);
+        setTimeout(() => { $('quiz').classList.add('hidden'); showWin(L); }, 1300);
+      } else {
+        S.mistakes++;
+        b.classList.add('wrong'); b.disabled = true;
+        $('quizMsg').textContent = LINES.s_wrong;
+        sfx('wrong');
+        Narrator.say(['s_wrong']);
+      }
+    };
+    box.appendChild(b);
+  });
+  $('quiz').classList.remove('hidden');
+}
+
+function showWin(L) {
+  const stars = S.mistakes <= 1 ? 3 : S.mistakes <= 4 ? 2 : 1;
+  save.stars[S.levelIdx] = Math.max(save.stars[S.levelIdx] || 0, stars);
+  localStorage.setItem('fa_progress', JSON.stringify(save));
+  const last = nextInSection(S.levelIdx) < 0;
+  $('winIcon').textContent = L.icon;
+  $('winTitle').textContent = `You built ${article(L.title.toLowerCase())}!`;
+  $('winStars').innerHTML = [1, 2, 3].map(n => `<span class="${n <= stars ? '' : 'off'}">⭐</span>`).join('');
+  $('winText').textContent = last ? LINES[isSecondary() ? 's_alldone' : 'alldone'] :
+    S.mistakes === 0 ? 'Perfect! No mistakes!' :
+    stars === 3 ? 'Only 1 mistake. Three stars!' : `Mistakes: ${S.mistakes}. Can you get 3 stars?`;
+  $('winWords').innerHTML = L.words
+    ? `<div class="wlabel">Key words</div>` + L.words.map(w => `<span>${w}</span>`).join('') : '';
+  $('nextBtn').classList.toggle('hidden', last);
+  $('win').classList.remove('hidden');
 }
 
 /* -------- */
@@ -570,30 +843,42 @@ function toast(msg) {
   t.classList.remove('hidden');
   t.style.animation = 'none'; void t.offsetWidth; t.style.animation = '';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, 3500);
+  toastTimer = setTimeout(hideToast, Math.max(3500, msg.length * 75));
 }
 function hideToast() { $('toast').classList.add('hidden'); }
 
 function showScreen(name) {
-  for (const id of ['splash', 'menu', 'hud', 'win']) $(id).classList.toggle('hidden', id !== name);
+  for (const id of ['splash', 'menu', 'hud', 'win', 'quiz']) $(id).classList.toggle('hidden', id !== name);
 }
 
 function buildMenu() {
-  $('levelGrid').innerHTML = '';
-  LEVELS.forEach((L, i) => {
-    const open = unlockAll || i === 0 || (save.stars[i - 1] || 0) > 0;
-    const st = save.stars[i] || 0;
-    const b = document.createElement('button');
-    b.className = 'level' + (open ? '' : ' locked');
-    b.innerHTML = `<span class="ic">${open ? L.icon : '🔒'}</span><span class="nm">${L.title}</span>
-      <span class="lv">Level ${i + 1} · ${L.parts.length} parts</span>
-      <span class="st">${st ? '⭐'.repeat(st) : ''}</span>`;
-    b.onclick = () => {
-      if (!open) { toastMenu(); return; }
-      startLevel(i);
-    };
-    $('levelGrid').appendChild(b);
-  });
+  const root = $('levelGrid');
+  root.innerHTML = '';
+  for (const sec of SECTIONS) {
+    const head = document.createElement('h2');
+    head.className = 'section ' + sec.key;
+    head.innerHTML = `${sec.title} <small>${sec.sub}</small>`;
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    root.append(head, grid);
+    LEVELS.forEach((L, i) => {
+      if (L.section !== sec.key) return;
+      // the first level of each section is always open; the rest unlock in order
+      const prev = prevInSection(i);
+      const open = unlockAll || prev < 0 || (save.stars[prev] || 0) > 0;
+      const st = save.stars[i] || 0;
+      const b = document.createElement('button');
+      b.className = `level ${sec.key}` + (open ? '' : ' locked');
+      b.innerHTML = `<span class="ic">${open ? L.icon : '🔒'}</span><span class="nm">${L.title}</span>
+        <span class="lv">${sec.label} ${levelNumber(i)} · ${L.parts.length} parts</span>
+        <span class="st">${st ? '⭐'.repeat(st) : ''}</span>`;
+      b.onclick = () => {
+        if (!open) { toastMenu(); return; }
+        startLevel(i);
+      };
+      grid.appendChild(b);
+    });
+  }
   $('muteBtn').textContent = Narrator.muted ? '🔇 Sound off' : '🔊 Sound on';
 }
 function toastMenu() { sfx('wrong'); }
@@ -633,7 +918,8 @@ $('homeBtn').onclick = openMenu;
 $('menuBtn').onclick = openMenu;
 $('sayBtn').onclick = () => { if (!S.won) Narrator.say([currentStep().say]); };
 $('againBtn').onclick = () => startLevel(S.levelIdx);
-$('nextBtn').onclick = () => startLevel(Math.min(S.levelIdx + 1, LEVELS.length - 1));
+$('nextBtn').onclick = () => { const n = nextInSection(S.levelIdx); if (n >= 0) startLevel(n); };
+$('quizSay').onclick = () => { const q = LEVELS[S.levelIdx].quiz; if (q) Narrator.say([q.say]); };
 $('muteBtn').onclick = () => {
   Narrator.muted = !Narrator.muted;
   localStorage.setItem('fa_muted', Narrator.muted ? '1' : '0');
@@ -693,14 +979,15 @@ function frame() {
     }
   }
 
-  if (S.tool) {
-    const t = S.tool;
-    if (t.userData.bob) {
-      t.position.y = t.userData.idle.y + Math.sin(time * 3) * 0.06;
-      t.rotation.y += dt * 1.5;
-      if (t.userData.wiggle > 0) { t.userData.wiggle -= dt; t.rotation.z = Math.sin(time * 20) * 0.3; }
-      else t.rotation.z = 0;
-    }
+  for (const { g: t } of S.tools) {
+    if (!t.userData.bob) continue;
+    const u = t.userData;
+    let hop = 0;
+    if (u.hop > 0) { u.hop -= dt; hop = Math.abs(Math.sin(time * 8)) * 0.15; }
+    t.position.y = u.idle.y + Math.sin(time * 3 + u.phase) * 0.06 + hop;
+    t.rotation.y += dt * 1.5;
+    if (u.wiggle > 0) { u.wiggle -= dt; t.rotation.z = Math.sin(time * 20) * 0.3; }
+    else t.rotation.z = 0;
   }
 
   if (S.spin && S.assembly) S.assembly.rotation.y += dt * 0.6;
@@ -726,17 +1013,34 @@ if (new URLSearchParams(location.search).has('debug')) {
   setInterval(frame, 33); // keeps animating in background tabs while testing
   window.faDebug = {
     S, camera, controls,
+    LEVELS, startLevel, tapPart, tapGhost, tapTool, tapHole, idle,
     async solveStep() {
-      const st = currentStep();
+      const st = currentStep(), at = S.stepIdx;
       if (st.type === 'place') {
-        for (const id of st.parts) {
-          if (S.parts[id].placed) continue;
-          tapPart(S.parts[id], st); await idle(); tapGhost(S.ghosts[0]); await idle();
+        while (S.ghosts.length && S.stepIdx === at && !S.won) {
+          const g = S.ghosts[0];
+          const p = Object.values(S.parts).find(x => !x.placed && x.def.name === g.def.name);
+          tapPart(p, st); await idle(); tapGhost(g); await idle();
         }
       } else {
-        tapTool(); await idle();
+        tapTool(st.tool || 'screwdriver'); await idle();
         for (const h of [...S.holes]) { tapHole(h); await idle(); }
       }
+    },
+    // jump to a level and solve up to a given step, e.g. faDebug.goto(7, 5)
+    async goto(lv, step = 0) {
+      if (S.levelIdx !== lv || S.won || S.stepIdx > step || $('hud').classList.contains('hidden')) { startLevel(lv); await idle(); }
+      while (S.stepIdx < step && !S.won) await this.solveStep();
+      return S.stepIdx;
+    },
+    async solveLevel() {
+      const i = S.levelIdx;
+      while (!S.won && S.levelIdx === i) await this.solveStep();
+    },
+    answerQuiz(right = true) {
+      const L = LEVELS[S.levelIdx];
+      const want = L.quiz.options[L.quiz.answer];
+      [...$('quizOpts').children].find(b => (b.textContent === want) === right && !b.disabled)?.click();
     },
   };
 }

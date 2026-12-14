@@ -33,7 +33,7 @@
   <section id="menu" class="screen hidden">
     <div class="panel wide">
       <h1>Pick something to build</h1>
-      <div id="levelGrid" class="grid"></div>
+      <div id="levelGrid" class="sections"></div>
       <div class="row">
         <button id="muteBtn" class="small">🔊 Sound on</button>
         <button id="resetBtn" class="small ghost">Start over</button>
@@ -56,6 +56,19 @@
     <div class="help">Drag to turn · Pinch to zoom</div>
   </section>
 
+  <!-- Secondary Level: comprehension check after each build -->
+  <section id="quiz" class="screen hidden">
+    <div class="panel">
+      <div class="quizHead">
+        <h1>Check your understanding</h1>
+        <button id="quizSay" class="icon" aria-label="Hear the question">🔊</button>
+      </div>
+      <p id="quizQ" class="quizQ"></p>
+      <div id="quizOpts" class="opts"></div>
+      <p id="quizMsg" class="quizMsg"></p>
+    </div>
+  </section>
+
   <!-- Level complete -->
   <section id="win" class="screen hidden">
     <div class="panel">
@@ -63,6 +76,7 @@
       <h1 id="winTitle">You did it!</h1>
       <div id="winStars" class="stars"></div>
       <p id="winText"></p>
+      <div id="winWords" class="words"></div>
       <div class="row">
         <button id="againBtn" class="small">↻ Again</button>
         <button id="menuBtn" class="small">🏠 Menu</button>
