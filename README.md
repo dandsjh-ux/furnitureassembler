@@ -44,7 +44,7 @@ Six new, bigger builds with real flat-pack vocabulary. Each build is harder than
 What makes it harder than the Primary Level:
 
 - **Descriptive instructions.** Steps describe a part by its job, size or colour ("the low, dark base that lifts the cabinet off the floor") instead of just naming it, with sequencing words, relative clauses, comparatives and reasons.
-- **Choose the right tool.** Fixing steps show a screwdriver, an Allen key and a hammer. Students must work out which one the instruction needs (screws, six-sided cam bolts, or wooden dowels and plugs).
+- **Choose the right tool.** Fixing steps show a labelled tool rack (screwdriver, Allen key and hammer) at the side of the screen, or along the bottom on a phone held upright. Students must work out which one the instruction needs (screws, six-sided cam bolts, or wooden dowels and plugs). If they pick two wrong tools, tap the gold circles twice without a tool, or do nothing for about 10 seconds, the right tool glows, hops and its spoken hint plays.
 - **Spots that only fit one kind of piece.** Some steps glow in several places at once (long rails and end rails, arm posts and arm pads, three different drawers). Each spot only accepts the matching piece.
 - **Less help.** A wrong piece is named ("That's the shelf") but the right one is not. The second mistake in a step plays a spoken hint for that step; the third makes the right pieces bounce.
 - **Check your understanding.** Each build ends with a comprehension question. A wrong answer counts as a mistake.

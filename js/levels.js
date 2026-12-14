@@ -257,7 +257,7 @@ const SECONDARY = [
       { type: 'place', parts: ['support'], say: 's4_support', hint: 's4_support_h' },
       { type: 'place', parts: ['backrest'], say: 's4_backrest', hint: 's4_backrest_h' },
       { type: 'place', parts: ['post1', 'post2', 'pad1', 'pad2'], say: 's4_arms', hint: 's4_arms_h' },
-      { type: 'fix', tool: 'allen', at: [[-0.27, 0.835, 0.1], [0.27, 0.835, 0.1], [-0.27, 0.835, -0.07], [0.27, 0.835, -0.07]], say: 's4_armbolts' },
+      { type: 'fix', tool: 'allen', at: [[-0.27, 0.835, 0.13], [0.27, 0.835, 0.13], [-0.27, 0.835, -0.09], [0.27, 0.835, -0.09]], say: 's4_armbolts' },
     ],
     quiz: { say: 's4_q', answer: 0, options: [
       'It moves the seat up or down.', 'It locks the castors.', 'It folds the backrest.'] },
@@ -317,7 +317,7 @@ const SECONDARY = [
       { type: 'place', parts: ['deep', 'medium', 'shallow'], say: 's6_drawers', hint: 's6_drawers_h' },
       { type: 'place', parts: ids('handle', 3), say: 's6_handles', hint: 's6_handles_h' },
       { type: 'place', parts: ['bracket'], say: 's6_bracket', hint: 's6_bracket_h' },
-      { type: 'fix', tool: 'screwdriver', at: [[-0.065, 1.0, -0.19], [0.065, 1.0, -0.19]], say: 's6_screws' },
+      { type: 'fix', tool: 'screwdriver', at: [[-0.075, 1.0, -0.19], [0.075, 1.0, -0.19]], say: 's6_screws' },
     ],
     quiz: { say: 's6_q', answer: 0, options: [
       'To stop the chest tipping over.', 'To help the drawers slide.', 'To hold the handles on.'] },

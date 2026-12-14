@@ -12,6 +12,7 @@ const $ = (id) => document.getElementById(id);
 const Narrator = {
   el: new Audio(),
   token: 0,
+  talking: false,
   muted: localStorage.getItem('fa_muted') === '1',
   voice: null,
   clips: new Set(),   // ids listed in audio/manifest.json
@@ -27,6 +28,7 @@ const Narrator = {
   },
   stop() {
     this.token++;
+    this.talking = false;
     this.el.pause();
     if ('speechSynthesis' in window) speechSynthesis.cancel();
   },
@@ -34,12 +36,14 @@ const Narrator = {
     this.stop();
     const t = this.token;
     if (this.muted) return;
+    this.talking = true;
     for (const id of [].concat(ids)) {
       if (t !== this.token) return;
       await this.one(id, t);
       if (t !== this.token) return;
       await new Promise(r => setTimeout(r, 250));
     }
+    if (t === this.token) this.talking = false;
   },
   one(id, t) {
     return new Promise((done) => {
@@ -131,11 +135,26 @@ scene.add(rug);
 const world = new THREE.Group();     // everything belonging to the current level
 scene.add(world);
 
+// Secondary tool rack: drawn on top of the room at a fixed place on screen, so the tools are
+// never hidden by furniture or the floor and always look the same size.
+const overlay = new THREE.Scene();
+overlay.add(new THREE.HemisphereLight(0xffffff, 0xd7c4ae, 1.6));
+const overlaySun = new THREE.DirectionalLight(0xffffff, 1.5);
+overlaySun.position.set(3, 6, 4);
+overlay.add(overlaySun);
+const rack = new THREE.Group();      // follows the camera every frame
+overlay.add(rack);
+renderer.autoClear = false;
+const RACK_D = 2;                    // how far in front of the camera the rack hangs
+const IDLE_HELP = 10;                // seconds of quiet before the right tool is highlighted
+
 const EDGE_MAT = new THREE.LineBasicMaterial({ color: 0x5d4037, transparent: true, opacity: 0.35 });
 const HIT_MAT = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
 const GHOST_MAT = new THREE.MeshBasicMaterial({ color: 0x29b6f6, transparent: true, opacity: 0.35, depthWrite: false });
 const GHOST_EDGE = new THREE.LineBasicMaterial({ color: 0x0288d1, transparent: true, opacity: 0.9 });
 const GOLD = new THREE.MeshLambertMaterial({ color: 0xffc107, emissive: 0x664400 });
+// faint copy of each gold circle that shows through panels in front of it
+const GOLD_XRAY = new THREE.MeshBasicMaterial({ color: 0xffb300, transparent: true, opacity: 0.45, depthTest: false, depthWrite: false });
 const STEEL = new THREE.MeshLambertMaterial({ color: 0xb0bec5 });
 
 function geometryFor(def) {
@@ -219,9 +238,10 @@ const unlockAll = new URLSearchParams(location.search).has('all');
 const S = {
   levelIdx: 0, stepIdx: 0, parts: {}, ghosts: [], holes: [], tools: [], tool: null,
   selected: null, mistakes: 0, stepWrong: 0, busy: false, assembly: null, won: false,
-  firstPicks: 0, praise: 0, spin: false,
+  firstPicks: 0, praise: 0, spin: false, noTool: 0, toolHelp: false, idle: 0,
 };
 const TOOL_NAMES = { screwdriver: 'screwdriver', allen: 'Allen key', hammer: 'hammer' };
+const TOOL_LABELS = { screwdriver: 'Screwdriver', allen: 'Allen key', hammer: 'Hammer' };
 const isSecondary = (i = S.levelIdx) => LEVELS[i].section === 'secondary';
 const sectionOf = (i) => SECTIONS.find(s => s.key === LEVELS[i].section);
 const levelNumber = (i) => LEVELS.slice(0, i + 1).filter(L => L.section === LEVELS[i].section).length;
@@ -239,6 +259,8 @@ const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math
 function clearLevel() {
   Narrator.stop();
   world.clear();
+  rack.clear();
+  document.body.style.setProperty('--rack', '0px');
   tappables = []; tweens = [];
   Object.assign(S, { parts: {}, ghosts: [], holes: [], tools: [], tool: null, selected: null,
     mistakes: 0, stepWrong: 0, busy: false, won: false, firstPicks: 0, spin: false });
@@ -363,7 +385,7 @@ const isFix = (step) => step.type === 'fix' || step.type === 'screw';
 function setupStep() {
   const L = LEVELS[S.levelIdx];
   const step = currentStep();
-  S.stepWrong = 0;
+  S.stepWrong = 0; S.noTool = 0; S.toolHelp = false; S.idle = 0;
   $('stepText').textContent = LINES[step.say];
   $('dots').innerHTML = L.steps.map((_, k) =>
     `<span class="${k < S.stepIdx ? 'done' : k === S.stepIdx ? 'now' : ''}"></span>`).join('');
@@ -388,19 +410,26 @@ function setupStep() {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.014, 8, 20), GOLD);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(at[0], at[1] + 0.004, at[2]);
+      const xray = new THREE.Mesh(ring.geometry, GOLD_XRAY);
+      xray.renderOrder = 3;
+      ring.add(xray);
       const hb = addHitbox(ring, new THREE.BoxGeometry(0.1, 0.1, 0.02), 'hole', null, 0.26);
       const hole = { mesh: ring, hb, at, done: false };
       hb.userData.ref = hole;
       world.add(ring);
       S.holes.push(hole);
     }
+    // circles may grow when the camera is far away, but never so much that they overlap
+    let gap = Infinity;
+    for (const a of step.at) for (const b of step.at) if (a !== b) gap = Math.min(gap, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+    S.ringMax = THREE.MathUtils.clamp(0.4 * gap / 0.074, 1, 1.4);
     if (L.toolChoice) {
       // look at the fixing points and hang all three tools in a rack beside them
       const c = new THREE.Vector3();
       step.at.forEach(a => c.add(new THREE.Vector3().fromArray(a)));
       c.divideScalar(step.at.length);
       const target = new THREE.Vector3(c.x * 0.5, Math.max(0.35, c.y), S.baseTarget.z * 0.5);
-      makeTools(step, target);
+      makeTools(step);
       // close enough to see the circles clearly, far enough to keep them and the tool rack on screen
       const spread = Math.max(...step.at.map(a => target.distanceTo(new THREE.Vector3().fromArray(a))));
       const halfH = Math.max(spread, 1.1) + 0.3, halfW = S.halfWidth + 0.95;
@@ -414,7 +443,7 @@ function setupStep() {
   }
 }
 
-function buildTool(kind) {
+function buildTool(kind, withHit = true) {
   const g = new THREE.Group();
   let hit;
   if (kind === 'screwdriver') {
@@ -450,27 +479,122 @@ function buildTool(kind) {
     hit = { size: [0.44, 0.3, 0.16], at: [0.13, -0.02, 0] };
   }
   g.scale.setScalar(1.4);
+  if (!withHit) return { kind, g, center: hit.at };
   const hb = addHitbox(g, new THREE.BoxGeometry(...hit.size), 'tool', kind, 0.45);
   hb.position.fromArray(hit.at);
   return { kind, g, hb };
 }
 
-function makeTools(step, centre) {
+// Name tag drawn on a canvas; lit = yellow when the tool is being pointed out.
+function drawLabel(ctx, text, lit) {
+  const { width: w, height: h } = ctx.canvas;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = lit ? '#ffd54f' : '#ffffff';
+  ctx.strokeStyle = lit ? '#ff8f00' : '#d7ccc8';
+  ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.roundRect(4, 4, w - 8, h - 8, 26); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#4e342e';
+  ctx.font = 'bold 44px "Comic Sans MS", "Chalkboard SE", "Segoe UI", sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, w / 2, h / 2 + 2);
+}
+
+// One place in the tool rack: a white disc, the tool rocking gently in front of it and its name.
+// Built at size 1; layoutRack() scales it to the screen.
+function buildRackSlot(kind, i) {
+  const t = buildTool(kind, false);
+  const slot = new THREE.Group();
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.48, 40),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 }));
+  disc.position.z = -0.25;
+  const glow = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.53, 48), new THREE.MeshBasicMaterial({ color: 0xff8f00 }));
+  glow.position.z = -0.24;
+  glow.visible = false;
+  const pivot = new THREE.Group();
+  pivot.position.y = 0.1;
+  const s = { screwdriver: 1.24, allen: 1.5, hammer: 1.6 }[kind];   // each tool about 0.6 of the slot
+  t.g.scale.setScalar(s);
+  t.g.position.set(-t.center[0] * s, -t.center[1] * s, -t.center[2] * s);
+  pivot.add(t.g);
+  const cv = document.createElement('canvas');
+  cv.width = 320; cv.height = 84;
+  const ctx = cv.getContext('2d');
+  drawLabel(ctx, TOOL_LABELS[kind], false);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex }));
+  label.scale.set(0.8, 0.8 * 84 / 320, 1);
+  label.position.set(0, -0.33, 0.1);
+  slot.add(disc, glow, pivot, label);
+  slot.userData = { phase: i * 1.3 };
+  const hb = addHitbox(slot, new THREE.BoxGeometry(0.9, 0.9, 0.05), 'tool', kind, 0);
+  rack.add(slot);
+  return { kind, g: t.g, hb, slot, pivot, disc, glow, ctx, tex };
+}
+
+// Put the rack slots in a column at the right (landscape) or a row at the bottom (portrait).
+function layoutRack() {
+  const list = S.tools.filter(t => t.slot && t.slot.visible);
+  document.body.style.setProperty('--rack', '0px');
+  if (!list.length) return;
+  const w = window.innerWidth, h = window.innerHeight, n = list.length;
+  const k = 2 * RACK_D * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / h;   // world units per pixel
+  const top = Math.min(h * 0.4, document.querySelector('#hud .topbar').getBoundingClientRect().bottom + 6);
+  let place;
+  if (w >= h) {
+    const sz = Math.max(60, Math.min((h - top - 36) / n, w * 0.17, 170));
+    const cx = w - sz / 2 - 10, cy = Math.max(top + sz * n / 2, (top + h - 36) / 2);
+    place = i => [cx, cy + (i - (n - 1) / 2) * sz, sz];
+  } else {
+    const sz = Math.max(60, Math.min((w - 20) / n, h * 0.17, 150));
+    const cy = h - 34 - sz / 2;           // just above "Drag to turn"; hint messages move up above it
+    document.body.style.setProperty('--rack', `${Math.round(sz + 40)}px`);
+    place = i => [w / 2 + (i - (n - 1) / 2) * sz, cy, sz];
+  }
+  list.forEach((t, i) => {
+    const [x, y, sz] = place(i);
+    t.slot.position.set((x - w / 2) * k, (h / 2 - y) * k, -RACK_D);
+    t.slot.scale.setScalar(sz * k * 0.95);
+  });
+}
+
+const anim = (t) => (t.slot ? t.slot.userData : t.g.userData);
+
+// Point out the right tool: it glows and hops, its name turns yellow and the hint is read out.
+function toolHelp(prefix = '') {
+  const want = currentStep().tool;
+  const t = S.tools.find(x => x.kind === want);
+  if (!t || S.tool) return;
+  S.toolHelp = true;
+  anim(t).hop = 3;
+  if (t.slot) {
+    t.slot.userData.glow = true;
+    t.glow.visible = true;
+    drawLabel(t.ctx, TOOL_LABELS[want], true);
+    t.tex.needsUpdate = true;
+  }
+  showHint('s_hint_' + want, prefix);
+}
+
+// Tapped a circle or a piece without holding a tool.
+function needTool() {
+  S.noTool++;
+  if (S.noTool >= 2) return toolHelp('Choose the right tool first. ');
+  toast('Choose the right tool first!');
+  return Narrator.say(['s_choosetool']);
+}
+
+function makeTools(step) {
   const L = LEVELS[S.levelIdx];
   const kinds = L.toolChoice ? shuffle(['screwdriver', 'allen', 'hammer']) : ['screwdriver'];
-  let spots;
-  if (!L.toolChoice) {
-    const rugR = rug.scale.x;
-    spots = [new THREE.Vector3(rugR * 0.75, 0.75, rugR * 0.75)];
-  } else {
-    // a column of tools to the right of the furniture as the camera sees it, so they never hide the circles
-    const dir = camera.position.clone().sub(controls.target).normalize();
-    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), dir).normalize();
-    const up = new THREE.Vector3().crossVectors(dir, right).normalize();
-    const base = centre.clone().addScaledVector(right, S.halfWidth + 0.5).addScaledVector(dir, 0.3);
-    // centred a little low, because the instruction card covers the top of the screen
-    spots = kinds.map((_, i) => base.clone().addScaledVector(up, 0.35 - i * 0.6));
+  S.tool = null;
+  if (L.toolChoice) {
+    S.tools = kinds.map((kind, i) => buildRackSlot(kind, i));
+    layoutRack();
+    return;
   }
+  const rugR = rug.scale.x;
+  const spots = [new THREE.Vector3(rugR * 0.75, 0.75, rugR * 0.75)];
   S.tools = kinds.map((kind, i) => {
     const t = buildTool(kind);
     t.g.userData.idle = spots[i];
@@ -484,7 +608,8 @@ function makeTools(step, centre) {
 }
 
 function removeTools() {
-  for (const t of S.tools) { world.remove(t.g); removeTappable(t.hb); }
+  for (const t of S.tools) { t.g.removeFromParent(); t.slot?.removeFromParent(); removeTappable(t.hb); }
+  document.body.style.setProperty('--rack', '0px');
   S.tools = []; S.tool = null;
 }
 
@@ -512,6 +637,7 @@ canvas.addEventListener('pointercancel', endPointer);
 
 function onTap(x, y) {
   if (S.busy || S.won || $('hud').classList.contains('hidden')) return;
+  S.idle = 0;
   const ndc = new THREE.Vector2((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const hits = ray.intersectObjects(tappables, false);
@@ -539,7 +665,10 @@ function onTap(x, y) {
     if (kind === 'tool') return tapTool(ref);
     if (kind === 'hole') return tapHole(ref);
     if (kind === 'part') {
-      if (isSecondary()) { toast('Use a tool on the gold circles.'); return Narrator.say([S.tool ? step.say : 's_choosetool']); }
+      if (isSecondary()) {
+        if (!S.tool) return needTool();
+        toast('Use the tool on the gold circles.'); return Narrator.say([step.say]);
+      }
       toast('Use the screwdriver on the gold circles.');
       return Narrator.say([S.tool ? step.say : 'tool']);
     }
@@ -646,28 +775,40 @@ function tapTool(kind) {
   if (kind !== want) {
     S.mistakes++; S.stepWrong++;
     sfx('wrong');
-    t.g.userData.wiggle = 0.6;
-    if (S.stepWrong >= 3) S.tools.find(x => x.kind === want).g.userData.hop = 4;
-    if (S.stepWrong >= 2) return showHint('s_hint_' + want, `That's the ${TOOL_NAMES[kind]}. `);
+    anim(t).wiggle = 0.6;
+    if (S.stepWrong >= 2) return toolHelp(`That's the ${TOOL_NAMES[kind]}. `);
     toast(`That's the ${TOOL_NAMES[kind]}. Read the instruction again.`);
     return Narrator.say(['s_wrongtool']);
   }
   S.tool = t;
-  t.g.userData.bob = false;
-  t.g.rotation.set(0, 0, 0);
   sfx('pick');
   hideToast();
   const hole = S.holes.find(h => !h.done);
   S.busy = true;
+  if (t.slot) {
+    // lift the tool out of the rack into the room; the rest of the rack goes away
+    world.attach(t.g);
+    for (const x of S.tools) { x.slot.visible = false; removeTappable(x.hb); }
+    layoutRack();
+    const s0 = t.g.scale.x, q0 = t.g.quaternion.clone(), q1 = new THREE.Quaternion();
+    moveTool(hole.at, 0.6, () => { S.busy = false; }, k => {
+      t.g.scale.setScalar(s0 + (1.4 - s0) * ease(k));
+      t.g.quaternion.slerpQuaternions(q0, q1, ease(k));
+    });
+    return;
+  }
+  t.g.userData.bob = false;
+  t.g.rotation.set(0, 0, 0);
   moveTool(hole.at, 0.5, () => { S.busy = false; });
 }
 
-function moveTool(at, dur, done) {
+function moveTool(at, dur, done, extra) {
   const t = S.tool.g, from = t.position.clone();
   const to = new THREE.Vector3(at[0], at[1] + 0.18, at[2]);
   tween(dur, k => {
     t.position.lerpVectors(from, to, ease(k));
     t.position.y += Math.sin(Math.PI * k) * 0.25;
+    if (extra) extra(k);
   }, done);
 }
 
@@ -695,10 +836,7 @@ function makeFastener(kind) {
 function tapHole(hole) {
   if (hole.done) return;
   if (!S.tool) {
-    if (isSecondary()) {
-      toast('Choose the right tool first!');
-      return Narrator.say(['s_choosetool']);
-    }
+    if (isSecondary()) return needTool();
     toast('Tap the screwdriver first!');
     S.tools[0].g.userData.wiggle = 3;
     return Narrator.say(['tool']);
@@ -941,6 +1079,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  layoutRack();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -965,7 +1104,12 @@ function frame() {
 
   const pulse = 0.25 + 0.2 * (0.5 + 0.5 * Math.sin(time * 4));
   GHOST_MAT.opacity = S.selected ? pulse + 0.15 : pulse;
-  for (const h of S.holes) if (!h.done) h.mesh.scale.setScalar(1 + 0.25 * Math.sin(time * 5));
+  for (const h of S.holes) {
+    if (h.done) continue;
+    // bigger when the camera is far away, so the circles stay easy to see and tap
+    const base = THREE.MathUtils.clamp(camera.position.distanceTo(h.mesh.position) / 3.2, 1, S.ringMax);
+    h.mesh.scale.setScalar(base * (1 + 0.25 * Math.sin(time * 5)));
+  }
 
   for (const p of Object.values(S.parts)) {
     if (p.placed || !p.home) continue;
@@ -979,7 +1123,23 @@ function frame() {
     }
   }
 
-  for (const { g: t } of S.tools) {
+  for (const tl of S.tools) {
+    if (tl.slot) {
+      // rack tools rock gently instead of spinning, so they never turn edge-on
+      const u = tl.slot.userData, pv = tl.pivot;
+      let hop = 0;
+      if (u.hop > 0) { u.hop -= dt; hop = Math.abs(Math.sin(time * 8)) * 0.12; }
+      pv.position.y = 0.1 + Math.sin(time * 2.5 + u.phase) * 0.02 + hop;
+      pv.rotation.y = Math.sin(time * 1.4 + u.phase) * 0.45;
+      if (u.wiggle > 0) { u.wiggle -= dt; pv.rotation.z = Math.sin(time * 20) * 0.3; } else pv.rotation.z = 0;
+      if (u.glow) {
+        const g = 0.5 + 0.5 * Math.sin(time * 6);
+        tl.disc.material.color.setRGB(1, 0.88 + 0.1 * g, 0.45 + 0.4 * g);
+        tl.glow.scale.setScalar(1 + 0.06 * g);
+      }
+      continue;
+    }
+    const t = tl.g;
     if (!t.userData.bob) continue;
     const u = t.userData;
     let hop = 0;
@@ -992,6 +1152,12 @@ function frame() {
 
   if (S.spin && S.assembly) S.assembly.rotation.y += dt * 0.6;
 
+  // still stuck on choosing a tool after a quiet spell: point out the right one
+  if (S.tools[0]?.slot && !S.tool && !S.toolHelp && !S.won && !S.busy) {
+    S.idle = Narrator.talking ? 0 : S.idle + dt;
+    if (S.idle > IDLE_HELP) toolHelp();
+  }
+
   confetti = confetti.filter(c => {
     c.life -= dt;
     c.v.y -= 6 * dt;
@@ -1003,7 +1169,12 @@ function frame() {
   });
 
   controls.update();
+  rack.position.copy(camera.position);
+  rack.quaternion.copy(camera.quaternion);
+  renderer.clear();
   renderer.render(scene, camera);
+  renderer.clearDepth();
+  renderer.render(overlay, camera);
 }
 function loop() { frame(); requestAnimationFrame(loop); }
 
@@ -1013,7 +1184,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   setInterval(frame, 33); // keeps animating in background tabs while testing
   window.faDebug = {
     S, camera, controls,
-    LEVELS, startLevel, tapPart, tapGhost, tapTool, tapHole, idle,
+    LEVELS, startLevel, tapPart, tapGhost, tapTool, tapHole, idle, toolHelp,
     async solveStep() {
       const st = currentStep(), at = S.stepIdx;
       if (st.type === 'place') {

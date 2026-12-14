@@ -67,9 +67,11 @@ button.icon {
 .dots span.now { background: #ffa726; transform: scale(1.25); }
 
 .toast {
-  position: absolute; left: 50%; bottom: max(70px, calc(env(safe-area-inset-bottom) + 60px));
+  position: absolute; left: 50%;
+  /* --rack: room kept free for the tool row on portrait screens */
+  bottom: max(70px, calc(env(safe-area-inset-bottom) + 60px), var(--rack, 0px));
   transform: translateX(-50%); background: #fff; border: 3px solid #ffa726; border-radius: 20px;
-  padding: 10px 20px; font-size: 22px; max-width: 90%; text-align: center;
+  padding: 10px 20px; font-size: 22px; width: max-content; max-width: 90vw; text-align: center;
   box-shadow: 0 4px 14px rgba(0, 0, 0, .12); animation: pop .25s ease-out;
 }
 @keyframes pop { from { transform: translateX(-50%) scale(.7); opacity: 0; } }
